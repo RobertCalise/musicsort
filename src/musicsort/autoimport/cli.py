@@ -180,6 +180,10 @@ def watch(
                 subtitle=f"Couldn't sort {result.src.name}",
                 sound=True,
             )
+
+    def on_idle() -> None:
+        # One drain per batch of drops: each drain snapshots master.db and opens
+        # it, so doing that per file made a 20-track drop take minutes.
         if settings.rekordbox_enabled:
             rekordbox_drain(settings=settings, db=db)
 
@@ -191,6 +195,7 @@ def watch(
             quarantiner=quarantiner,
             settle_seconds=settle_value,
             on_result=on_result,
+            on_idle=on_idle,
         )
     finally:
         db.close()

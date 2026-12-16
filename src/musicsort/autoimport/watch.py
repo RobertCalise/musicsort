@@ -123,6 +123,11 @@ class FileSettler:
                     del self._pending[path]
         return ready
 
+    def has_pending(self) -> bool:
+        """True while any path is still waiting out its settle period."""
+        with self._lock:
+            return bool(self._pending)
+
 
 class _Handler(FileSystemEventHandler):
     """Forward watchdog file events into a FileSettler."""
@@ -152,13 +157,17 @@ def watch(
     settle_seconds: float | None = None,
     poll_seconds: float | None = None,
     on_result: Callable[[MoveResult], None] | None = None,
+    on_idle: Callable[[], None] | None = None,
     stop_event: threading.Event | None = None,
 ) -> None:
     """Watch settings.autoimport_folder and route every settled file via move_one.
 
     Blocks until KeyboardInterrupt or `stop_event.set()`. `on_result` (if
     provided) is called once per processed file with the MoveResult — used by
-    the CLI to print progress and by tests to assert outcomes.
+    the CLI to print progress and by tests to assert outcomes. `on_idle` (if
+    provided) is called once after a run of processed files, when nothing is
+    left settling — the CLI uses it to drain the Rekordbox queue per batch
+    instead of per file.
     """
     settle = settle_seconds if settle_seconds is not None else settings.watch_settle_seconds
     poll = poll_seconds if poll_seconds is not None else settings.watch_poll_seconds
@@ -180,9 +189,11 @@ def watch(
     # user doesn't accumulate dead dirs across watcher restarts.
     prune_empty_subdirs(autoimport)
 
+    processed_since_idle = False
     try:
         while not stop.is_set():
             for path in settler.ready_paths():
+                processed_since_idle = True
                 try:
                     result = move_one(
                         path,
@@ -197,6 +208,10 @@ def watch(
                     continue
                 if on_result is not None:
                     on_result(result)
+            if processed_since_idle and not settler.has_pending():
+                processed_since_idle = False
+                if on_idle is not None:
+                    on_idle()
             stop.wait(poll)
     except KeyboardInterrupt:
         pass

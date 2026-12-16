@@ -231,3 +231,57 @@ def test_watch_routes_settled_file_end_to_end(
         stop.set()
         thread.join(timeout=5.0)
         db.close()
+
+
+def test_watch_calls_on_idle_once_per_batch(
+    populated_library: Path, audio_fixtures: dict[str, Path]
+) -> None:
+    """Several files arriving together trigger one on_idle (one Rekordbox drain),
+    fired only after every file in the batch has been processed."""
+    settings = Settings(
+        library_root=populated_library,
+        autoimport_folder=populated_library / "AutoImport",
+        songs_dir=populated_library / "Songs",
+        quarantine_dir=populated_library / "_Unsorted",
+        fingerprint_db_path=populated_library / ".musicsort" / "fingerprints.db",
+    )
+    settings.autoimport_folder.mkdir(parents=True, exist_ok=True)
+    for i in range(3):
+        shutil.copy(audio_fixtures["mp3_empty"], settings.autoimport_folder / f"drop_{i}.mp3")
+
+    db = FingerprintDB(settings.fingerprint_db_path)
+    events: list[str] = []
+    stop = threading.Event()
+    thread = threading.Thread(
+        target=watch,
+        kwargs={
+            "settings": settings,
+            "taxonomy": load_taxonomy(get_settings().taxonomy_path),
+            "db": db,
+            "quarantiner": Quarantiner(settings.quarantine_dir),
+            "settle_seconds": 0.3,
+            "poll_seconds": 0.05,
+            "on_result": lambda _r: events.append("result"),
+            "on_idle": lambda: events.append("idle"),
+            "stop_event": stop,
+        },
+        daemon=True,
+    )
+    thread.start()
+    try:
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and "idle" not in events:
+            time.sleep(0.05)
+        time.sleep(0.3)  # long enough for a spurious second on_idle to show up
+        assert events == ["result", "result", "result", "idle"]
+    finally:
+        stop.set()
+        thread.join(timeout=5.0)
+        db.close()
+
+
+def test_settler_has_pending(tmp_path: Path) -> None:
+    settler = FileSettler(settle_seconds=1.0, audio_extensions=EXTENSIONS)
+    assert not settler.has_pending()
+    settler.record_event(tmp_path / "a.mp3")
+    assert settler.has_pending()
